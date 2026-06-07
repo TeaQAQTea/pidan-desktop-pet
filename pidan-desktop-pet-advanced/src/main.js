@@ -5,19 +5,10 @@ const { pathToFileURL } = require("url");
 const { app, BrowserWindow, dialog, Menu, ipcMain, nativeImage, powerMonitor, screen } = require("electron");
 
 const WINDOW_BASE = { width: 220, height: 252 };
-const PET_VISUAL_BASE = { width: 192, height: 208 };
 const RESIZE_SENSITIVITY = 0.92;
 const SCALE_MIN = 0.65;
 const SCALE_MAX = 2;
-let petWindow;
-let scale = 1;
-let keyboardWatcher;
-let lastKeyboardWorkAt = 0;
-let resizeSession = null;
-let activityFallbackTimer = null;
-let currentPet = null;
-let petSettings = {};
-const hasSingleInstanceLock = app.requestSingleInstanceLock();
+const MAX_PETS = 4;
 
 const ACTION_MENU_LABELS = {
   idle: "待机",
@@ -61,105 +52,22 @@ const SPRITESHEET_ACTION_ROWS = {
   review: 8
 };
 
-function imageHasVisiblePixels(image) {
-  if (!image || image.isEmpty()) return false;
-  const bitmap = image.toBitmap();
-  for (let index = 0; index < bitmap.length; index += 4) {
-    const blue = bitmap[index];
-    const green = bitmap[index + 1];
-    const red = bitmap[index + 2];
-    const alpha = bitmap[index + 3];
-    if (alpha > 8 || red > 8 || green > 8 || blue > 8) return true;
-  }
-  return false;
+const petInstances = new Map();
+let nextInstanceId = 1;
+let keyboardWatcher;
+let lastKeyboardWorkAt = 0;
+let activityFallbackTimer = null;
+let interactionTimer = null;
+let petSettings = {};
+
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
 }
 
-function getVisibleColumnsForRow(sheetImage, row, columns, cellWidth, cellHeight) {
-  const visibleColumns = [];
-  for (let column = 0; column < columns; column += 1) {
-    const cell = sheetImage.crop({
-      x: column * cellWidth,
-      y: row * cellHeight,
-      width: cellWidth,
-      height: cellHeight
-    });
-    if (imageHasVisiblePixels(cell)) {
-      visibleColumns.push(column);
-    }
-  }
-  return visibleColumns;
-}
-
-function getWindowSize() {
-  return {
-    width: Math.round(WINDOW_BASE.width * scale),
-    height: Math.round(WINDOW_BASE.height * scale)
-  };
-}
-
-function createWindow() {
-  const { width, height } = getWindowSize();
-  const workArea = screen.getPrimaryDisplay().workArea;
-
-  petWindow = new BrowserWindow({
-    width,
-    height,
-    x: workArea.x + workArea.width - width - 36,
-    y: workArea.y + workArea.height - height - 36,
-    frame: false,
-    transparent: true,
-    resizable: false,
-    hasShadow: false,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    backgroundColor: "#00000000",
-    webPreferences: {
-      preload: path.join(__dirname, "preload.js"),
-      contextIsolation: true,
-      nodeIntegration: false
-    }
-  });
-
-  petWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  petWindow.setAlwaysOnTop(true, "floating");
-  petWindow.webContents.on("did-finish-load", () => {
-    send("pet:set-pet", currentPet);
-  });
-  petWindow.loadFile(path.join(__dirname, "index.html"));
-}
-
-function send(channel, payload) {
-  if (petWindow && !petWindow.isDestroyed()) {
-    petWindow.webContents.send(channel, payload);
-  }
-}
-
-function setScale(nextScale) {
-  if (!petWindow || petWindow.isDestroyed()) return;
-  scale = Math.min(SCALE_MAX, Math.max(SCALE_MIN, nextScale));
-  const { width, height } = getWindowSize();
-  applyWindowSize(width, height);
-  send("pet:set-scale", scale);
-}
-
-function applyWindowSize(width, height) {
-  const bounds = petWindow.getBounds();
-  const nextBounds = {
-    x: bounds.x,
-    y: bounds.y,
-    width,
-    height
-  };
-
-  petWindow.setBounds(nextBounds, false);
-
-  setTimeout(() => {
-    if (!petWindow || petWindow.isDestroyed()) return;
-    const currentBounds = petWindow.getBounds();
-    if (currentBounds.width !== width || currentBounds.height !== height) {
-      petWindow.setBounds(nextBounds, false);
-    }
-  }, 60);
+function clonePet(pet) {
+  return JSON.parse(JSON.stringify(pet));
 }
 
 function getSettingsPath() {
@@ -176,9 +84,8 @@ function loadPetSettings() {
   } catch {
     petSettings = {};
   }
-  if (!Array.isArray(petSettings.customPets)) {
-    petSettings.customPets = [];
-  }
+  if (!Array.isArray(petSettings.customPets)) petSettings.customPets = [];
+  if (!Array.isArray(petSettings.instances)) petSettings.instances = [];
 }
 
 function savePetSettings() {
@@ -212,6 +119,19 @@ function getUniqueManagedPetPath(name) {
   };
 }
 
+function imageHasVisiblePixels(image) {
+  if (!image || image.isEmpty()) return false;
+  const bitmap = image.toBitmap();
+  for (let index = 0; index < bitmap.length; index += 4) {
+    const blue = bitmap[index];
+    const green = bitmap[index + 1];
+    const red = bitmap[index + 2];
+    const alpha = bitmap[index + 3];
+    if (alpha > 8 || red > 8 || green > 8 || blue > 8) return true;
+  }
+  return false;
+}
+
 function inferActions(framesPath, manifestActions = {}) {
   const actions = {};
   const entries = fs.existsSync(framesPath)
@@ -230,10 +150,9 @@ function inferActions(framesPath, manifestActions = {}) {
         const image = nativeImage.createFromPath(path.join(actionPath, file));
         return imageHasVisiblePixels(image);
       });
-      const frames = visibleFiles.length;
-      if (frames > 0) {
+      if (visibleFiles.length > 0) {
         actions[action] = {
-          frames,
+          frames: visibleFiles.length,
           fps: ACTION_FPS[action] || 6,
           label: ACTION_LABELS[action] || action,
           files: visibleFiles
@@ -244,10 +163,10 @@ function inferActions(framesPath, manifestActions = {}) {
   Object.entries(manifestActions).forEach(([action, config]) => {
     if (!actions[action]) return;
     actions[action] = {
-      frames: config.frames || actions[action]?.frames || 1,
-      fps: config.fps || actions[action]?.fps || ACTION_FPS[action] || 6,
-      label: config.label || actions[action]?.label || ACTION_LABELS[action] || action,
-      files: actions[action]?.files
+      frames: config.frames || actions[action].frames,
+      fps: config.fps || actions[action].fps || ACTION_FPS[action] || 6,
+      label: config.label || actions[action].label || ACTION_LABELS[action] || action,
+      files: actions[action].files
     };
   });
 
@@ -284,10 +203,7 @@ function loadPetFromFolder(folderPath, options = {}) {
       format: "spritesheet",
       folderPath,
       spritesheetUrl: options.spritesheetUrl || pathToFileURL(spritesheetPath).href,
-      sheet: {
-        columns: sheetColumns,
-        rows: sheetRows
-      },
+      sheet: { columns: sheetColumns, rows: sheetRows },
       actions
     };
   }
@@ -319,47 +235,182 @@ function loadBuiltInPet() {
   });
 }
 
-function loadCurrentPet() {
-  if (petSettings.selectedPetId && petSettings.selectedPetId !== "pidan") {
-    const entry = petSettings.customPets.find((pet) => pet.id === petSettings.selectedPetId);
-    if (entry) {
-      try {
-        return loadPetFromFolder(entry.folderPath, {
-          id: entry.id,
-          name: entry.name
-        });
-      } catch {
-        petSettings.customPets = petSettings.customPets.filter((pet) => pet.id !== entry.id);
-        petSettings.selectedPetId = "pidan";
-        savePetSettings();
-      }
-    }
-  }
-
-  if (petSettings.customPetPath) {
-    try {
-      return loadPetFromFolder(petSettings.customPetPath);
-    } catch {
-      petSettings = {};
-      savePetSettings();
-    }
-  }
-  return loadBuiltInPet();
+function loadPetById(petId) {
+  if (!petId || petId === "pidan") return loadBuiltInPet();
+  const entry = petSettings.customPets.find((pet) => pet.id === petId);
+  if (!entry) return loadBuiltInPet();
+  return loadPetFromFolder(entry.folderPath, {
+    id: entry.id,
+    name: entry.name
+  });
 }
 
-function setCurrentPet(pet, shouldPersist = false) {
-  currentPet = pet;
-  if (shouldPersist) {
-    petSettings.selectedPetId = pet.source === "custom" ? pet.id : "pidan";
-    savePetSettings();
-  }
-  send("pet:set-pet", currentPet);
-  send("pet:set-action", "idle");
+function getWindowSize(instance) {
+  return {
+    width: Math.round(WINDOW_BASE.width * instance.scale),
+    height: Math.round(WINDOW_BASE.height * instance.scale)
+  };
 }
 
-async function importCustomPet() {
-  if (!petWindow || petWindow.isDestroyed()) return;
-  const result = await dialog.showOpenDialog(petWindow, {
+function getInstanceByWebContents(webContents) {
+  return [...petInstances.values()].find((instance) => instance.window.webContents === webContents);
+}
+
+function sendTo(instance, channel, payload) {
+  if (instance?.window && !instance.window.isDestroyed()) {
+    instance.window.webContents.send(channel, payload);
+  }
+}
+
+function broadcast(channel, payload) {
+  petInstances.forEach((instance) => sendTo(instance, channel, payload));
+}
+
+function createPetWindow(options = {}) {
+  const pet = options.pet ? clonePet(options.pet) : loadBuiltInPet();
+  const instance = {
+    id: nextInstanceId,
+    scale: clamp(options.scale || 1, SCALE_MIN, SCALE_MAX),
+    pet,
+    visibleActions: pet.actions,
+    resizeSession: null,
+    window: null
+  };
+  nextInstanceId += 1;
+
+  const { width, height } = getWindowSize(instance);
+  const workArea = screen.getPrimaryDisplay().workArea;
+  const defaultOffset = (instance.id - 1) * 42;
+  const x = Number.isFinite(options.x)
+    ? options.x
+    : workArea.x + workArea.width - width - 36 - defaultOffset;
+  const y = Number.isFinite(options.y)
+    ? options.y
+    : workArea.y + workArea.height - height - 36;
+
+  const petWindow = new BrowserWindow({
+    width,
+    height,
+    x,
+    y,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    hasShadow: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    backgroundColor: "#00000000",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  instance.window = petWindow;
+  petInstances.set(instance.id, instance);
+
+  petWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  petWindow.setAlwaysOnTop(true, "floating");
+  petWindow.webContents.on("did-finish-load", () => {
+    sendTo(instance, "pet:set-pet", instance.pet);
+  });
+  petWindow.on("closed", () => {
+    stopResizeSession(instance);
+    petInstances.delete(instance.id);
+    saveLayout();
+  });
+  petWindow.loadFile(path.join(__dirname, "index.html"));
+
+  saveLayout();
+  return instance;
+}
+
+function applyWindowSize(instance, width, height) {
+  if (!instance?.window || instance.window.isDestroyed()) return;
+  const bounds = instance.window.getBounds();
+  const nextBounds = { x: bounds.x, y: bounds.y, width, height };
+
+  instance.window.setBounds(nextBounds, false);
+
+  setTimeout(() => {
+    if (!instance.window || instance.window.isDestroyed()) return;
+    const currentBounds = instance.window.getBounds();
+    if (currentBounds.width !== width || currentBounds.height !== height) {
+      instance.window.setBounds(nextBounds, false);
+    }
+  }, 60);
+}
+
+function setScale(instance, nextScale) {
+  if (!instance?.window || instance.window.isDestroyed()) return;
+  instance.scale = clamp(nextScale, SCALE_MIN, SCALE_MAX);
+  const { width, height } = getWindowSize(instance);
+  applyWindowSize(instance, width, height);
+  sendTo(instance, "pet:set-scale", instance.scale);
+  saveLayout();
+}
+
+function setInstancePet(instance, pet, shouldPersist = true) {
+  if (!instance) return;
+  instance.pet = clonePet(pet);
+  instance.visibleActions = instance.pet.actions;
+  sendTo(instance, "pet:set-pet", instance.pet);
+  sendTo(instance, "pet:set-action", "idle");
+  if (shouldPersist) saveLayout();
+}
+
+function saveLayout() {
+  petSettings.instances = [...petInstances.values()].map((instance) => {
+    const bounds = instance.window && !instance.window.isDestroyed()
+      ? instance.window.getBounds()
+      : {};
+    return {
+      petId: instance.pet?.id || "pidan",
+      scale: instance.scale,
+      x: bounds.x,
+      y: bounds.y
+    };
+  });
+  savePetSettings();
+}
+
+function restoreInitialPets() {
+  const savedInstances = Array.isArray(petSettings.instances) && petSettings.instances.length > 0
+    ? petSettings.instances
+    : [{ petId: petSettings.selectedPetId || "pidan", scale: 1 }];
+
+  savedInstances.slice(0, MAX_PETS).forEach((savedInstance) => {
+    createPetWindow({
+      pet: loadPetById(savedInstance.petId),
+      scale: savedInstance.scale,
+      x: savedInstance.x,
+      y: savedInstance.y
+    });
+  });
+}
+
+function addPetNear(instance) {
+  if (petInstances.size >= MAX_PETS) return;
+  const baseBounds = instance?.window && !instance.window.isDestroyed()
+    ? instance.window.getBounds()
+    : null;
+  createPetWindow({
+    pet: instance?.pet || loadBuiltInPet(),
+    scale: instance?.scale || 1,
+    x: baseBounds ? baseBounds.x - 52 : undefined,
+    y: baseBounds ? baseBounds.y : undefined
+  });
+}
+
+function removePetInstance(instance) {
+  if (!instance || petInstances.size <= 1) return;
+  instance.window.close();
+}
+
+async function importCustomPet(instance) {
+  if (!instance?.window || instance.window.isDestroyed()) return;
+  const result = await dialog.showOpenDialog(instance.window, {
     title: "选择自定义宠物文件夹",
     properties: ["openDirectory"]
   });
@@ -381,9 +432,9 @@ async function importCustomPet() {
       name: pet.name,
       folderPath: pet.folderPath
     });
-    setCurrentPet(pet, true);
+    setInstancePet(instance, pet);
   } catch (error) {
-    await dialog.showMessageBox(petWindow, {
+    await dialog.showMessageBox(instance.window, {
       type: "error",
       message: "导入宠物失败",
       detail: error.message
@@ -391,195 +442,166 @@ async function importCustomPet() {
   }
 }
 
-async function deleteCurrentCustomPet() {
-  if (!currentPet || currentPet.source !== "custom") return;
-  const result = await dialog.showMessageBox(petWindow, {
+async function deleteCurrentCustomPet(instance) {
+  if (!instance?.pet || instance.pet.source !== "custom") return;
+  const result = await dialog.showMessageBox(instance.window, {
     type: "warning",
     buttons: ["删除", "取消"],
     defaultId: 1,
     cancelId: 1,
-    message: `删除宠物 ${currentPet.name}？`,
+    message: `删除宠物 ${instance.pet.name}？`,
     detail: "会从应用的宠物库里删除导入时保存的副本，不会删除你原始选择的文件夹。"
   });
   if (result.response !== 0) return;
 
-  const deletingPath = currentPet.folderPath;
-  petSettings.customPets = petSettings.customPets.filter((pet) => pet.id !== currentPet.id);
-  petSettings.selectedPetId = "pidan";
-  savePetSettings();
+  const deletingId = instance.pet.id;
+  const deletingPath = instance.pet.folderPath;
+  petSettings.customPets = petSettings.customPets.filter((pet) => pet.id !== deletingId);
+
+  petInstances.forEach((petInstance) => {
+    if (petInstance.pet?.id === deletingId) {
+      setInstancePet(petInstance, loadBuiltInPet(), false);
+    }
+  });
+
   try {
     fs.rmSync(deletingPath, { recursive: true, force: true });
   } catch {
     // The pet list is already updated; a leftover folder is not fatal.
   }
-  setCurrentPet(loadBuiltInPet(), true);
+  saveLayout();
 }
 
-function buildPetMenu() {
+function buildPetMenu(instance) {
   const customPetItems = petSettings.customPets.map((entry) => ({
     label: entry.name,
     type: "radio",
-    checked: currentPet?.source === "custom" && currentPet?.id === entry.id,
-    click: () => setCurrentPet(loadPetFromFolder(entry.folderPath, {
-      id: entry.id,
-      name: entry.name
-    }), true)
+    checked: instance.pet?.source === "custom" && instance.pet?.id === entry.id,
+    click: () => setInstancePet(instance, loadPetById(entry.id))
   }));
 
   return [
     {
       label: "Pidan",
       type: "radio",
-      checked: currentPet?.source === "builtin",
-      click: () => setCurrentPet(loadBuiltInPet(), true)
+      checked: instance.pet?.source === "builtin",
+      click: () => setInstancePet(instance, loadBuiltInPet())
     },
     ...customPetItems,
     { type: "separator" },
     {
       label: "导入自定义宠物文件夹...",
-      click: () => importCustomPet()
+      click: () => importCustomPet(instance)
+    },
+    {
+      label: "重新加载当前宠物",
+      enabled: instance.pet?.source === "custom",
+      click: () => setInstancePet(instance, loadPetById(instance.pet.id))
     },
     {
       label: "宠物管理",
       submenu: [
         {
-          label: currentPet?.source === "custom" ? `删除当前宠物：${currentPet.name}` : "删除当前宠物",
-          enabled: currentPet?.source === "custom",
-          click: () => deleteCurrentCustomPet()
+          label: instance.pet?.source === "custom" ? `删除当前宠物：${instance.pet.name}` : "删除当前宠物",
+          enabled: instance.pet?.source === "custom",
+          click: () => deleteCurrentCustomPet(instance)
         }
       ]
-    },
-    {
-      label: "重新加载当前宠物",
-      enabled: currentPet?.source === "custom",
-      click: () => setCurrentPet(loadPetFromFolder(currentPet.folderPath), true)
     }
   ];
 }
 
-function buildActionMenu() {
+function buildActionMenu(instance) {
+  const actions = instance.visibleActions || instance.pet?.actions || {};
   return Object.entries(ACTION_MENU_LABELS)
     .filter(([action]) => {
       if (action === "work") {
-        return Boolean(currentPet?.actions?.running || currentPet?.actions?.review || currentPet?.actions?.waiting);
+        return Boolean(actions.running || actions.review || actions.waiting);
       }
-      return Boolean(currentPet?.actions?.[action]);
+      return Boolean(actions[action]);
     })
     .map(([action, label]) => ({
       label,
-      click: () => send("pet:set-action", action)
+      click: () => sendTo(instance, "pet:set-action", action)
     }));
 }
 
-function buildContextMenu() {
+function buildContextMenu(instance) {
   return Menu.buildFromTemplate([
     {
       label: "宠物",
-      submenu: buildPetMenu()
+      submenu: buildPetMenu(instance)
+    },
+    {
+      label: "多宠物",
+      submenu: [
+        {
+          label: "新增一只宠物",
+          enabled: petInstances.size < MAX_PETS,
+          click: () => addPetNear(instance)
+        },
+        {
+          label: "删除当前这只",
+          enabled: petInstances.size > 1,
+          click: () => removePetInstance(instance)
+        },
+        {
+          label: `当前数量：${petInstances.size}/${MAX_PETS}`,
+          enabled: false
+        }
+      ]
     },
     {
       label: "动作",
-      submenu: buildActionMenu()
+      submenu: buildActionMenu(instance)
     },
     {
       label: "大小",
       submenu: [
-        { label: "小", type: "radio", checked: scale === 0.8, click: () => setScale(0.8) },
-        { label: "正常", type: "radio", checked: scale === 1, click: () => setScale(1) },
-        { label: "大", type: "radio", checked: scale === 1.25, click: () => setScale(1.25) },
-        { label: "超大", type: "radio", checked: scale === 1.5, click: () => setScale(1.5) }
+        { label: "小", type: "radio", checked: instance.scale === 0.8, click: () => setScale(instance, 0.8) },
+        { label: "正常", type: "radio", checked: instance.scale === 1, click: () => setScale(instance, 1) },
+        { label: "大", type: "radio", checked: instance.scale === 1.25, click: () => setScale(instance, 1.25) },
+        { label: "超大", type: "radio", checked: instance.scale === 1.5, click: () => setScale(instance, 1.5) }
       ]
     },
     { type: "separator" },
     {
       label: "总在最前",
       type: "checkbox",
-      checked: petWindow.isAlwaysOnTop(),
-      click: (item) => petWindow.setAlwaysOnTop(item.checked, "floating")
+      checked: instance.window.isAlwaysOnTop(),
+      click: (item) => {
+        petInstances.forEach((petInstance) => {
+          petInstance.window.setAlwaysOnTop(item.checked, "floating");
+        });
+      }
     },
-    { label: "隐藏到 5 秒后回来", click: () => temporarilyHide() },
+    {
+      label: "隐藏到 5 秒后回来",
+      click: () => temporarilyHide(instance)
+    },
     { type: "separator" },
     { label: "退出", role: "quit" }
   ]);
 }
 
-function temporarilyHide() {
-  petWindow.hide();
+function temporarilyHide(instance) {
+  instance.window.hide();
   setTimeout(() => {
-    if (petWindow && !petWindow.isDestroyed()) petWindow.show();
+    if (instance.window && !instance.window.isDestroyed()) instance.window.show();
   }, 5000);
 }
 
-ipcMain.on("pet:request-menu", () => {
-  if (petWindow) buildContextMenu().popup({ window: petWindow });
-});
-
-ipcMain.on("pet:visible-actions", (_event, actions) => {
-  if (!currentPet || currentPet.format !== "spritesheet") return;
-  currentPet.actions = actions;
-});
-
-ipcMain.on("pet:drag-move", (_event, delta) => {
-  if (!petWindow || petWindow.isDestroyed()) return;
-  stopResizeSession();
-  const [x, y] = petWindow.getPosition();
-  petWindow.setPosition(x + Math.round(delta.x), y + Math.round(delta.y), false);
-});
-
-ipcMain.on("pet:resize-by", (_event, delta) => {
-  if (!petWindow || petWindow.isDestroyed()) return;
-  const [width] = petWindow.getSize();
-  const nextWidth = width + delta.x * RESIZE_SENSITIVITY;
-  setScale(nextWidth / WINDOW_BASE.width);
-});
-
-ipcMain.on("pet:resize-start", () => {
-  if (!petWindow || petWindow.isDestroyed()) return;
-  stopResizeSession();
-
-  resizeSession = {
-    startCursor: screen.getCursorScreenPoint(),
-    startScale: scale,
-    startedAt: Date.now(),
-    timer: null
-  };
-
-  resizeSession.timer = setInterval(() => {
-    if (!resizeSession || !petWindow || petWindow.isDestroyed()) {
-      stopResizeSession();
-      return;
-    }
-    const cursor = screen.getCursorScreenPoint();
-    const deltaX = cursor.x - resizeSession.startCursor.x;
-    const deltaY = cursor.y - resizeSession.startCursor.y;
-    const horizontalScale = deltaX / PET_VISUAL_BASE.width;
-    const verticalScale = deltaY / PET_VISUAL_BASE.height;
-    const dominantScale = Math.abs(horizontalScale) > Math.abs(verticalScale)
-      ? horizontalScale
-      : verticalScale;
-    setScale(resizeSession.startScale + dominantScale * RESIZE_SENSITIVITY);
-
-    if (Date.now() - resizeSession.startedAt > 8000) {
-      stopResizeSession();
-    }
-  }, 33);
-});
-
-ipcMain.on("pet:resize-end", () => {
-  stopResizeSession();
-});
-
-function stopResizeSession() {
-  if (!resizeSession) return;
-  clearInterval(resizeSession.timer);
-  resizeSession = null;
+function stopResizeSession(instance) {
+  if (!instance?.resizeSession) return;
+  clearInterval(instance.resizeSession.timer);
+  instance.resizeSession = null;
 }
 
 function triggerWorkFromInput(minInterval = 2200) {
   const now = Date.now();
   if (now - lastKeyboardWorkAt < minInterval) return;
   lastKeyboardWorkAt = now;
-  send("pet:set-action", "work");
+  broadcast("pet:set-action", "work");
 }
 
 function startKeyboardWatcher() {
@@ -654,28 +676,103 @@ function startActivityFallback() {
   }, 1000);
 }
 
+function startInteractions() {
+  if (interactionTimer) clearInterval(interactionTimer);
+  interactionTimer = setInterval(() => {
+    const instances = [...petInstances.values()].filter((instance) => !instance.window.isDestroyed());
+    if (instances.length < 2) return;
+
+    const [first, second] = instances;
+    const firstBounds = first.window.getBounds();
+    const secondBounds = second.window.getBounds();
+    const firstCenter = {
+      x: firstBounds.x + firstBounds.width / 2,
+      y: firstBounds.y + firstBounds.height / 2
+    };
+    const secondCenter = {
+      x: secondBounds.x + secondBounds.width / 2,
+      y: secondBounds.y + secondBounds.height / 2
+    };
+    const distance = Math.hypot(firstCenter.x - secondCenter.x, firstCenter.y - secondCenter.y);
+
+    if (distance < 420 || Math.random() < 0.35) {
+      sendTo(first, "pet:set-action", "waving");
+      sendTo(second, "pet:set-action", "waving");
+      sendTo(first, "pet:say", `${second.pet.name}，你也在呀`);
+      sendTo(second, "pet:say", "一起守桌面");
+    }
+
+    if (distance < 120) {
+      second.window.setPosition(secondBounds.x - 36, secondBounds.y, false);
+      saveLayout();
+    }
+  }, 14000);
+}
+
+ipcMain.on("pet:request-menu", (event) => {
+  const instance = getInstanceByWebContents(event.sender);
+  if (instance) buildContextMenu(instance).popup({ window: instance.window });
+});
+
+ipcMain.on("pet:visible-actions", (event, actions) => {
+  const instance = getInstanceByWebContents(event.sender);
+  if (!instance || instance.pet.format !== "spritesheet") return;
+  instance.visibleActions = actions;
+  instance.pet.actions = actions;
+});
+
+ipcMain.on("pet:drag-move", (event, delta) => {
+  const instance = getInstanceByWebContents(event.sender);
+  if (!instance || instance.window.isDestroyed()) return;
+  stopResizeSession(instance);
+  const [x, y] = instance.window.getPosition();
+  instance.window.setPosition(x + Math.round(delta.x), y + Math.round(delta.y), false);
+  saveLayout();
+});
+
+ipcMain.on("pet:resize-by", (event, delta) => {
+  const instance = getInstanceByWebContents(event.sender);
+  if (!instance || instance.window.isDestroyed()) return;
+  const [width] = instance.window.getSize();
+  const nextWidth = width + delta.x * RESIZE_SENSITIVITY;
+  setScale(instance, nextWidth / WINDOW_BASE.width);
+});
+
+ipcMain.on("pet:resize-start", (event) => {
+  const instance = getInstanceByWebContents(event.sender);
+  if (!instance || instance.window.isDestroyed()) return;
+  stopResizeSession(instance);
+});
+
+ipcMain.on("pet:resize-end", (event) => {
+  const instance = getInstanceByWebContents(event.sender);
+  stopResizeSession(instance);
+});
+
 if (!hasSingleInstanceLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (!petWindow || petWindow.isDestroyed()) return;
-    if (!petWindow.isVisible()) petWindow.show();
-    petWindow.moveTop();
-    send("pet:set-action", "waving");
+    petInstances.forEach((instance) => {
+      if (!instance.window.isVisible()) instance.window.show();
+      instance.window.moveTop();
+      sendTo(instance, "pet:set-action", "waving");
+    });
   });
 
   app.whenReady().then(() => {
     loadPetSettings();
-    currentPet = loadCurrentPet();
-    createWindow();
+    restoreInitialPets();
     startKeyboardWatcher();
     startActivityFallback();
+    startInteractions();
   });
 }
 
 app.on("before-quit", () => {
   if (keyboardWatcher) keyboardWatcher.kill();
   if (activityFallbackTimer) clearInterval(activityFallbackTimer);
+  if (interactionTimer) clearInterval(interactionTimer);
 });
 
 app.on("window-all-closed", () => {
@@ -683,5 +780,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("activate", () => {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  if (BrowserWindow.getAllWindows().length === 0) {
+    createPetWindow({ pet: loadBuiltInPet() });
+  }
 });

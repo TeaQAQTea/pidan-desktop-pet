@@ -498,7 +498,7 @@ resizeHandle.addEventListener("mousedown", (event) => {
   isDragging = false;
   isResizing = true;
   lastPointer = { x: event.screenX, y: event.screenY };
-  window.pidanPet.endResize();
+  window.pidanPet.startResize();
 });
 
 window.addEventListener("contextmenu", (event) => {
@@ -508,6 +508,7 @@ window.addEventListener("contextmenu", (event) => {
 
 window.pidanPet.onAction(setAction);
 window.pidanPet.onPet(setPet);
+window.pidanPet.onSpeech(showSpeech);
 window.pidanPet.onScale(() => {});
 
 preloadFrames();
