@@ -1,0 +1,14 @@
+{
+  "id": "pidan",
+  "name": "Pidan",
+  "framesDir": "frames",
+  "actions": {
+    "idle": { "frames": 6, "fps": 6, "label": "我在呢" },
+    "waving": { "frames": 4, "fps": 6, "label": "嗨" },
+    "running": { "frames": 6, "fps": 8, "label": "开工" },
+    "jumping": { "frames": 5, "fps": 8, "label": "起跳" },
+    "waiting": { "frames": 6, "fps": 5, "label": "等一下" },
+    "review": { "frames": 6, "fps": 5, "label": "认真看" },
+    "failed": { "frames": 8, "fps": 7, "label": "呜" }
+  }
+}

@@ -1,0 +1,126 @@
+html,
+body {
+  --pet-scale: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+
+body {
+  display: grid;
+  place-items: center;
+  font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+#pet-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-direction: column;
+  padding: 38px 7px 4px;
+  cursor: grab;
+}
+
+#pet-shell:active {
+  cursor: grabbing;
+}
+
+#pet-stage {
+  width: calc(100vw - 14px);
+  height: calc(100vh - 42px);
+  overflow: hidden;
+  pointer-events: none;
+  filter: drop-shadow(0 12px 14px rgb(0 0 0 / 22%));
+}
+
+#pet-frame {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: auto;
+  pointer-events: none;
+}
+
+#pet-frame.spritesheet {
+  width: 800%;
+  height: 900%;
+  max-width: none;
+  object-fit: fill;
+  transform-origin: 0 0;
+}
+
+#resize-handle {
+  position: absolute;
+  right: 13px;
+  bottom: 12px;
+  z-index: 3;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 34%);
+  border-radius: 50%;
+  background: rgb(255 255 255 / 32%);
+  box-shadow: 0 4px 10px rgb(0 0 0 / 12%);
+  cursor: nwse-resize;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+#resize-handle::before,
+#resize-handle::after {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 9px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: rgb(55 64 68 / 58%);
+  content: "";
+  transform: rotate(135deg);
+  transform-origin: right center;
+}
+
+#resize-handle::after {
+  right: 8px;
+  bottom: 8px;
+  width: 6px;
+}
+
+#pet-shell:hover #resize-handle,
+#resize-handle:focus-visible {
+  opacity: 0.62;
+  pointer-events: auto;
+}
+
+#resize-handle:hover {
+  background: rgb(255 255 255 / 46%);
+  opacity: 0.78;
+}
+
+#speech {
+  position: absolute;
+  left: 50%;
+  top: 5px;
+  z-index: 2;
+  transform: translateX(-50%);
+  min-width: 110px;
+  max-width: calc(100vw - 8px);
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: #2f2520;
+  background: rgb(255 255 255 / 92%);
+  box-shadow: 0 8px 18px rgb(0 0 0 / 18%);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

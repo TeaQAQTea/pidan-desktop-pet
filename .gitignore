@@ -1,0 +1,13 @@
+.DS_Store
+node_modules/
+release/
+dist/
+*.log
+*.tmp
+*.zip
+*.exe
+*.dmg
+*.AppImage
+*.asar
+*.dSYM/
+coverage/

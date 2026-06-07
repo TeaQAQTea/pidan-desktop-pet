@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "file": "/Users/zhongjiaxin/Desktop/工作/一同/报告最终版/pidan-pet-run/final/spritesheet.webp",
+  "format": "WEBP",
+  "mode": "RGBA",
+  "width": 1536,
+  "height": 1872,
+  "source": "/Users/zhongjiaxin/Desktop/工作/一同/报告最终版/pidan-pet-run/source-generated-nonpixel.png",
+  "generated_components": 46,
+  "visual_rows": 8,
+  "warnings": [
+    "jumping row synthesized from generated idle/waving frames because generated sheet omitted a dedicated jumping row",
+    "failed row padded from 6 generated sleeping frames to 8 frames"
+  ]
+}

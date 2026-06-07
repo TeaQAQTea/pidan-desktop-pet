@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pidan Desktop Pet</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main id="pet-shell" aria-label="Pidan desktop pet">
+      <div id="pet-controls" aria-label="Pidan controls">
+        <button class="pet-button" type="button" data-action="idle" title="待机">待机</button>
+        <button class="pet-button" type="button" data-action="work" title="工作">工作</button>
+        <button class="pet-button" type="button" data-command="menu" title="菜单">菜单</button>
+        <button id="resize-handle" class="pet-button pet-icon-button" type="button" aria-label="Resize Pidan" title="拖动调整大小"></button>
+      </div>
+      <img id="pet-frame" alt="Pidan" draggable="false" />
+      <div id="speech" hidden></div>
+    </main>
+    <script src="./renderer.js"></script>
+  </body>
+</html>

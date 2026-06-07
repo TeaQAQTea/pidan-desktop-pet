@@ -1,0 +1,51 @@
+{
+  "name": "pidan-desktop-pet-advanced",
+  "version": "1.0.0",
+  "description": "A transparent Windows desktop pet widget with switchable and custom pets.",
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "start": "../pidan-desktop-pet/node_modules/.bin/electron .",
+    "dist": "electron-builder --win portable --x64",
+    "dist:installer": "electron-builder --win nsis --x64",
+    "dist:dir": "electron-builder --win dir --x64"
+  },
+  "keywords": [
+    "desktop-pet",
+    "electron",
+    "pidan"
+  ],
+  "author": "",
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "electron": "^31.7.7",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.pidan.desktoppet.advanced",
+    "productName": "Pidan Desktop Pet Advanced",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      "assets/pets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        "portable",
+        "nsis"
+      ],
+      "artifactName": "Pidan-Desktop-Pet-Advanced-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Pidan Desktop Pet Advanced"
+    }
+  }
+}

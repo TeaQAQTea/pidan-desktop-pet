@@ -1,0 +1,121 @@
+html,
+body {
+  --pet-scale: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+
+body {
+  display: grid;
+  place-items: center;
+  font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+#pet-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-direction: column;
+  padding: 38px 7px 4px;
+  cursor: grab;
+}
+
+#pet-shell:active {
+  cursor: grabbing;
+}
+
+#pet-controls {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  transform: translateX(-50%);
+}
+
+.pet-button {
+  min-width: 34px;
+  height: 27px;
+  padding: 0 8px;
+  border: 1px solid rgb(255 255 255 / 72%);
+  border-radius: 7px;
+  color: #2d2723;
+  background: rgb(255 255 255 / 88%);
+  box-shadow: 0 5px 12px rgb(0 0 0 / 18%);
+  font: 700 12px/1 "Microsoft YaHei", "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+
+.pet-button:hover {
+  background: rgb(255 255 255 / 96%);
+}
+
+.pet-button:active {
+  transform: translateY(1px);
+}
+
+.pet-icon-button {
+  position: relative;
+  width: 29px;
+  min-width: 29px;
+  padding: 0;
+  cursor: nwse-resize;
+}
+
+.pet-icon-button::before,
+.pet-icon-button::after {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 11px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgb(67 78 84 / 84%);
+  content: "";
+  transform: rotate(135deg);
+  transform-origin: right center;
+}
+
+.pet-icon-button::after {
+  right: 12px;
+  bottom: 12px;
+  width: 7px;
+}
+
+#pet-frame {
+  width: min(calc(100vw - 14px), calc((100vh - 42px) * 0.923));
+  max-height: calc(100vh - 42px);
+  max-width: 100%;
+  height: auto;
+  image-rendering: auto;
+  pointer-events: none;
+  filter: drop-shadow(0 12px 14px rgb(0 0 0 / 22%));
+}
+
+#speech {
+  position: absolute;
+  left: 50%;
+  top: 36px;
+  z-index: 2;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 18px);
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: #2f2520;
+  background: rgb(255 255 255 / 92%);
+  box-shadow: 0 8px 18px rgb(0 0 0 / 18%);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: center;
+  white-space: nowrap;
+}
