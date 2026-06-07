@@ -9,6 +9,7 @@ const RESIZE_SENSITIVITY = 0.92;
 const SCALE_MIN = 0.65;
 const SCALE_MAX = 2;
 const MAX_PETS = 4;
+const INTERACTION_INTERVAL_MS = 10000;
 
 const ACTION_MENU_LABELS = {
   idle: "待机",
@@ -58,6 +59,8 @@ let keyboardWatcher;
 let lastKeyboardWorkAt = 0;
 let activityFallbackTimer = null;
 let interactionTimer = null;
+let pairInteractionCursor = 0;
+let interactionTick = 0;
 let petSettings = {};
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -604,6 +607,121 @@ function triggerWorkFromInput(minInterval = 2200) {
   broadcast("pet:set-action", "work");
 }
 
+function getPetCenter(instance) {
+  const bounds = instance.window.getBounds();
+  return {
+    bounds,
+    x: bounds.x + bounds.width / 2,
+    y: bounds.y + bounds.height / 2
+  };
+}
+
+function getDistance(first, second) {
+  const firstCenter = getPetCenter(first);
+  const secondCenter = getPetCenter(second);
+  return Math.hypot(firstCenter.x - secondCenter.x, firstCenter.y - secondCenter.y);
+}
+
+function randomItem(items) {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+function pickAction(instance, candidates) {
+  const actions = instance.visibleActions || instance.pet?.actions || {};
+  return candidates.find((action) => actions[action]) || "idle";
+}
+
+function sendInteractionAction(instance, candidates) {
+  sendTo(instance, "pet:set-action", pickAction(instance, candidates));
+}
+
+function buildInteractionPairs(instances) {
+  const pairs = [];
+  for (let firstIndex = 0; firstIndex < instances.length; firstIndex += 1) {
+    for (let secondIndex = firstIndex + 1; secondIndex < instances.length; secondIndex += 1) {
+      pairs.push([instances[firstIndex], instances[secondIndex]]);
+    }
+  }
+  return pairs;
+}
+
+function nudgeApart(first, second) {
+  const firstCenter = getPetCenter(first);
+  const secondCenter = getPetCenter(second);
+  const direction = firstCenter.x <= secondCenter.x ? 1 : -1;
+  const nextX = secondCenter.bounds.x + direction * 34;
+  second.window.setPosition(nextX, secondCenter.bounds.y, false);
+  saveLayout();
+}
+
+function runPairInteraction(first, second) {
+  const distance = getDistance(first, second);
+  const close = distance < 420;
+  const scenes = [
+    {
+      firstActions: ["waving", "jumping", "idle"],
+      secondActions: ["waving", "idle"],
+      firstLine: `${second.pet.name}，巡逻到你这边了`,
+      secondLine: "收到，桌面安全"
+    },
+    {
+      firstActions: ["review", "waiting", "idle"],
+      secondActions: ["jumping", "waving", "idle"],
+      firstLine: "你刚才是不是发现了什么",
+      secondLine: "发现你今天很认真"
+    },
+    {
+      firstActions: ["jumping", "waving", "idle"],
+      secondActions: ["failed", "waiting", "idle"],
+      firstLine: "来一个同步动作",
+      secondLine: "我慢半拍也算配合"
+    },
+    {
+      firstActions: ["waiting", "idle"],
+      secondActions: ["review", "idle"],
+      firstLine: "我负责望风",
+      secondLine: "那我负责检查细节"
+    },
+    {
+      firstActions: ["running", "waving", "idle"],
+      secondActions: ["running", "waving", "idle"],
+      firstLine: close ? "靠近集合" : "远程打个招呼",
+      secondLine: close ? "队形保持住" : "我听见了"
+    }
+  ];
+  const scene = randomItem(scenes);
+
+  sendInteractionAction(first, scene.firstActions);
+  sendInteractionAction(second, scene.secondActions);
+  sendTo(first, "pet:say", scene.firstLine);
+  setTimeout(() => {
+    sendTo(second, "pet:say", scene.secondLine);
+  }, 900);
+
+  if (distance < 120) {
+    nudgeApart(first, second);
+  }
+}
+
+function runGroupInteraction(instances) {
+  const selected = instances.slice(0, Math.min(instances.length, MAX_PETS));
+  const lines = [
+    "集合一下",
+    "今天桌面由我们守护",
+    "谁负责可爱，谁负责认真",
+    "队形不错",
+    "一起给进度加一点气势"
+  ];
+  selected.forEach((instance, index) => {
+    setTimeout(() => {
+      sendInteractionAction(instance, index % 2 === 0
+        ? ["waving", "jumping", "idle"]
+        : ["review", "waiting", "idle"]);
+      sendTo(instance, "pet:say", lines[index % lines.length]);
+    }, index * 520);
+  });
+}
+
 function startKeyboardWatcher() {
   if (process.platform !== "win32") return;
 
@@ -681,32 +799,18 @@ function startInteractions() {
   interactionTimer = setInterval(() => {
     const instances = [...petInstances.values()].filter((instance) => !instance.window.isDestroyed());
     if (instances.length < 2) return;
+    interactionTick += 1;
 
-    const [first, second] = instances;
-    const firstBounds = first.window.getBounds();
-    const secondBounds = second.window.getBounds();
-    const firstCenter = {
-      x: firstBounds.x + firstBounds.width / 2,
-      y: firstBounds.y + firstBounds.height / 2
-    };
-    const secondCenter = {
-      x: secondBounds.x + secondBounds.width / 2,
-      y: secondBounds.y + secondBounds.height / 2
-    };
-    const distance = Math.hypot(firstCenter.x - secondCenter.x, firstCenter.y - secondCenter.y);
-
-    if (distance < 420 || Math.random() < 0.35) {
-      sendTo(first, "pet:set-action", "waving");
-      sendTo(second, "pet:set-action", "waving");
-      sendTo(first, "pet:say", `${second.pet.name}，你也在呀`);
-      sendTo(second, "pet:say", "一起守桌面");
+    if (instances.length >= 3 && interactionTick % 4 === 0) {
+      runGroupInteraction(instances);
+      return;
     }
 
-    if (distance < 120) {
-      second.window.setPosition(secondBounds.x - 36, secondBounds.y, false);
-      saveLayout();
-    }
-  }, 14000);
+    const pairs = buildInteractionPairs(instances);
+    const [first, second] = pairs[pairInteractionCursor % pairs.length];
+    pairInteractionCursor += 1;
+    runPairInteraction(first, second);
+  }, INTERACTION_INTERVAL_MS);
 }
 
 ipcMain.on("pet:request-menu", (event) => {
